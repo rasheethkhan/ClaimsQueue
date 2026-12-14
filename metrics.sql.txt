@@ -1,0 +1,121 @@
+-- REQUIRED METRIC 1: Tasks completed per user per day (UTC)
+SELECT
+    closed_by AS user_id,
+    CAST(closed_at AS DATE) AS completion_date_utc,
+    COUNT(*) AS tasks_completed
+FROM dbo.review_task
+WHERE status = 'Closed'
+  AND closed_by IS NOT NULL
+  AND COALESCE(closure_type, 'Direct') <> 'CascadeDeny'
+GROUP BY closed_by, CAST(closed_at AS DATE)
+ORDER BY completion_date_utc DESC, tasks_completed DESC;
+
+-- REQUIRED METRIC 2: SLA compliance (% of tasks completed before due_date)
+SELECT
+    COUNT(*) AS total_closed_tasks,
+    SUM(CASE WHEN closed_at <= due_date THEN 1 ELSE 0 END) AS completed_within_sla,
+    CAST(
+        100.0 * SUM(CASE WHEN closed_at <= due_date THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)
+        AS DECIMAL(5, 2)
+    ) AS sla_compliance_pct
+FROM dbo.review_task
+WHERE status = 'Closed'
+  AND closed_at IS NOT NULL;
+
+-- REQUIRED METRIC 3: Time from queue entry to first review (Median & P90 in seconds)
+SELECT DISTINCT
+    queue_name,
+    PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY DATEDIFF(SECOND, created_at, first_reviewed_at))
+        OVER (PARTITION BY queue_name) AS median_seconds_to_first_review,
+    PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY DATEDIFF(SECOND, created_at, first_reviewed_at))
+        OVER (PARTITION BY queue_name) AS p90_seconds_to_first_review
+FROM dbo.review_task
+WHERE first_reviewed_at IS NOT NULL;
+
+-- OPTIONAL METRIC 1: Tasks completed in the last hour by queue
+SELECT
+    queue_name,
+    COUNT(*) AS completed_last_hour
+FROM dbo.review_task
+WHERE status = 'Closed'
+  AND closed_at >= DATEADD(HOUR, -1, GETUTCDATE())
+GROUP BY queue_name;
+
+-- OPTIONAL METRIC 2: User ranking by completions per day
+WITH DailyCounts AS (
+    SELECT
+        closed_by AS user_id,
+        CAST(closed_at AS DATE) AS completion_date_utc,
+        COUNT(*) AS completions
+    FROM dbo.review_task
+    WHERE status = 'Closed'
+      AND closed_by IS NOT NULL
+      AND COALESCE(closure_type, 'Direct') <> 'CascadeDeny'
+    GROUP BY closed_by, CAST(closed_at AS DATE)
+)
+SELECT
+    completion_date_utc,
+    user_id,
+    completions,
+    DENSE_RANK() OVER (PARTITION BY completion_date_utc ORDER BY completions DESC) AS daily_rank
+FROM DailyCounts;
+
+-- OPTIONAL METRIC 3: Average review duration per user per day (in seconds)
+SELECT
+    user_id,
+    CAST(occurred_at AS DATE) AS review_date_utc,
+    AVG(CAST(active_seconds AS FLOAT)) AS avg_review_duration_seconds
+FROM dbo.task_event
+WHERE event_type IN ('Completed', 'Pended')
+  AND active_seconds IS NOT NULL
+GROUP BY user_id, CAST(occurred_at AS DATE);
+
+-- OPTIONAL METRIC 4 & 5: Arrivals vs Completions per hour on a rolling 2-hour window
+SELECT
+    DATEADD(HOUR, DATEDIFF(HOUR, 0, occurred_at), 0) AS hour_bucket_utc,
+    SUM(CASE WHEN event_type = 'Arrived' THEN 1 ELSE 0 END) AS hourly_arrivals,
+    SUM(CASE WHEN event_type IN ('Completed', 'Pended') THEN 1 ELSE 0 END) AS hourly_completions,
+    SUM(SUM(CASE WHEN event_type = 'Arrived' THEN 1 ELSE 0 END))
+        OVER (ORDER BY DATEADD(HOUR, DATEDIFF(HOUR, 0, occurred_at), 0) ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling_2hr_arrivals,
+    SUM(SUM(CASE WHEN event_type IN ('Completed', 'Pended') THEN 1 ELSE 0 END))
+        OVER (ORDER BY DATEADD(HOUR, DATEDIFF(HOUR, 0, occurred_at), 0) ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling_2hr_completions
+FROM dbo.task_event
+GROUP BY DATEADD(HOUR, DATEDIFF(HOUR, 0, occurred_at), 0);
+
+-- OPTIONAL METRIC 6: Top five reviewers (all-time direct completions)
+SELECT TOP 5
+    closed_by AS user_id,
+    COUNT(*) AS total_completions
+FROM dbo.review_task
+WHERE status = 'Closed'
+  AND closed_by IS NOT NULL
+  AND COALESCE(closure_type, 'Direct') <> 'CascadeDeny'
+GROUP BY closed_by
+ORDER BY total_completions DESC;
+
+-- OPTIONAL METRIC 7: Open backlog per queue
+SELECT
+    queue_name,
+    COUNT(*) AS open_backlog
+FROM dbo.review_task
+WHERE status = 'Open'
+GROUP BY queue_name;
+
+-- OPTIONAL METRIC 8: Reviewer idle ratio (active time / logged-in time)
+WITH ActiveTime AS (
+    SELECT user_id, SUM(COALESCE(active_seconds, 0)) AS total_active_seconds
+    FROM dbo.task_event
+    GROUP BY user_id
+),
+SessionTime AS (
+    SELECT user_id, SUM(DATEDIFF(SECOND, login_at, COALESCE(logout_at, GETUTCDATE()))) AS total_logged_in_seconds
+    FROM dbo.user_session
+    GROUP BY user_id
+)
+SELECT
+    s.user_id,
+    COALESCE(a.total_active_seconds, 0) AS active_seconds,
+    s.total_logged_in_seconds AS logged_in_seconds,
+    CAST(1.0 * COALESCE(a.total_active_seconds, 0) / NULLIF(s.total_logged_in_seconds, 0) AS DECIMAL(5, 4)) AS active_to_login_ratio
+FROM SessionTime s
+LEFT JOIN ActiveTime a ON s.user_id = a.user_id;

@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html>
+<head><title>Claims Queue Workstation</title></head>
+<body>
+  <h2>Queue Workstation</h2>
+  <p><a href="/supervisor.html">Go to Supervisor List View</a></p>
+  <div>
+    <label>Active User (X-User-Id):
+      <select id="userId">
+        <option value="ereyes">ereyes (Reviewer)</option>
+        <option value="jchen">jchen (Reviewer)</option>
+        <option value="mkowalski">mkowalski (Reviewer)</option>
+        <option value="apatel">apatel (Reviewer)</option>
+        <option value="dnguyen">dnguyen (Reviewer)</option>
+        <option value="lbecker">lbecker (Reviewer)</option>
+        <option value="tosei">tosei (Reviewer)</option>
+        <option value="sfranklin">sfranklin (Supervisor)</option>
+      </select>
+    </label>
+    <label>Queue:
+      <select id="queueId"></select>
+    </label>
+  </div>
+  <hr />
+  <div>
+    <button onclick="getNext()">Get Next Claim</button>
+    <button onclick="reviewClaim()">Review Claim (Lock)</button>
+    <button onclick="releaseClaim()">Release Claim</button>
+    <select id="forwardTo"></select>
+    <button onclick="forwardClaim()">Forward Claim</button>
+  </div>
+  <div style="margin-top:10px;">
+    <select id="outcome">
+      <option value="Complete - Approve">Complete - Approve</option>
+      <option value="Complete - Partial Denial">Complete - Partial Denial</option>
+      <option value="Complete - Deny">Complete - Deny</option>
+      <option value="Pend">Pend</option>
+    </select>
+    <input id="note" placeholder="Optional note" />
+    <button onclick="completeReview()">Complete Review</button>
+  </div>
+  <hr />
+  <h3>Current Task Detail</h3>
+  <pre id="status" style="color:blue;"></pre>
+  <pre id="detail">No claim loaded.</pre>
+
+  <script>
+    let currentTask = null;
+    const headers = () => ({ 'Content-Type': 'application/json', 'X-User-Id': document.getElementById('userId').value });
+    const log = (msg) => document.getElementById('status').textContent = msg;
+    const render = () => document.getElementById('detail').textContent = currentTask ? JSON.stringify(currentTask, null, 2) : 'No claim loaded.';
+
+    async function init() {
+      const queues = await (await fetch('/api/queues')).json();
+      const qSel = document.getElementById('queueId');
+      queues.forEach(q => qSel.add(new Option(q.queueName, q.queueId)));
+
+      const users = await (await fetch('/api/users')).json();
+      const fSel = document.getElementById('forwardTo');
+      users.forEach(u => fSel.add(new Option(u.userId, u.userId)));
+    }
+
+    async function getNext() {
+      const qId = document.getElementById('queueId').value;
+      const res = await fetch(`/api/queues/${qId}/next`, { headers: headers() });
+      if (res.status === 204) { currentTask = null; log('Queue is empty.'); render(); return; }
+      currentTask = await res.json();
+      log('Fetched next claim (unlocked preview).');
+      render();
+    }
+
+    async function reviewClaim() {
+      if (!currentTask) return log('Select a task first.');
+      const res = await fetch(`/api/tasks/${currentTask.taskId}/review`, { method: 'POST', headers: headers() });
+      const body = await res.json();
+      if (!res.ok) return log(`Error ${res.status}: ${body.error}`);
+      currentTask = body;
+      log('Lock acquired.');
+      render();
+    }
+
+    async function releaseClaim() {
+      if (!currentTask) return;
+      const res = await fetch(`/api/tasks/${currentTask.taskId}/release`, { method: 'POST', headers: headers() });
+      const body = await res.json();
+      log(res.ok ? body.message : `Error ${res.status}: ${body.error}`);
+      if (res.ok) { currentTask = null; render(); }
+    }
+
+    async function forwardClaim() {
+      if (!currentTask) return;
+      const targetUserId = document.getElementById('forwardTo').value;
+      const res = await fetch(`/api/tasks/${currentTask.taskId}/forward`, {
+        method: 'POST', headers: headers(), body: JSON.stringify({ targetUserId })
+      });
+      const body = await res.json();
+      log(res.ok ? body.message : `Error ${res.status}: ${body.error}`);
+      if (res.ok) { currentTask = null; render(); }
+    }
+
+    async function completeReview() {
+      if (!currentTask) return;
+      const outcome = document.getElementById('outcome').value;
+      const note = document.getElementById('note').value;
+      const res = await fetch(`/api/tasks/${currentTask.taskId}/complete`, {
+        method: 'POST', headers: headers(), body: JSON.stringify({ outcome, note })
+      });
+      const body = await res.json();
+      log(res.ok ? body.message : `Error ${res.status}: ${body.error}`);
+      if (res.ok) { currentTask = null; render(); }
+    }
+
+    init();
+  </script>
+</body>
+</html>

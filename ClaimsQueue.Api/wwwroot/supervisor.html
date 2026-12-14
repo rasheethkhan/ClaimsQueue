@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html>
+<head><title>Supervisor Queue View</title></head>
+<body>
+  <h2>Supervisor List View</h2>
+  <p><a href="/index.html">Go to Queue Workstation</a></p>
+  <div>
+    <label>User (X-User-Id):
+      <select id="userId">
+        <option value="sfranklin">sfranklin (Supervisor)</option>
+        <option value="ereyes">ereyes (Reviewer - tests 403)</option>
+      </select>
+    </label>
+    <label>Queue: <select id="queueId"></select></label>
+    <button onclick="loadTasks(1)">Load Tasks</button>
+  </div>
+  <p id="msg" style="color:red;"></p>
+  <table border="1" cellpadding="5" style="margin-top:10px; border-collapse:collapse;">
+    <thead>
+      <tr>
+        <th>Claim Number</th>
+        <th>Queue</th>
+        <th>Priority</th>
+        <th>Due Date</th>
+        <th>Assigned To</th>
+        <th>Assigned By</th>
+        <th>Locked By</th>
+        <th>Locked On</th>
+      </tr>
+    </thead>
+    <tbody id="tbody"></tbody>
+  </table>
+  <div style="margin-top:10px;">
+    <button id="prevBtn" onclick="loadTasks(currentPage - 1)">Prev</button>
+    <span id="pageLbl">Page 1</span>
+    <button id="nextBtn" onclick="loadTasks(currentPage + 1)">Next</button>
+  </div>
+
+  <script>
+    let currentPage = 1;
+    async function init() {
+      const queues = await (await fetch('/api/queues')).json();
+      const qSel = document.getElementById('queueId');
+      queues.forEach(q => qSel.add(new Option(q.queueName, q.queueId)));
+      loadTasks(1);
+    }
+
+    async function loadTasks(page) {
+      if (page < 1) return;
+      currentPage = page;
+      const qId = document.getElementById('queueId').value;
+      const uId = document.getElementById('userId').value;
+      const res = await fetch(`/api/supervisor/queues/${qId}/tasks?page=${page}&pageSize=25`, {
+        headers: { 'X-User-Id': uId }
+      });
+      const tbody = document.getElementById('tbody');
+      tbody.innerHTML = '';
+      if (!res.ok) {
+        document.getElementById('msg').textContent = `Error ${res.status}: ${await res.text()}`;
+        return;
+      }
+      document.getElementById('msg').textContent = '';
+      const data = await res.json();
+      document.getElementById('pageLbl').textContent = `Page ${data.page}`;
+      document.getElementById('nextBtn').disabled = !data.hasMore;
+      document.getElementById('prevBtn').disabled = data.page <= 1;
+
+      data.items.forEach(t => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${t.claimNumber}</td><td>${t.queue}</td><td>${t.priority}</td>
+          <td>${t.dueDate}</td><td>${t.assignedTo ?? ''}</td><td>${t.assignedBy ?? ''}</td>
+          <td>${t.lockedBy ?? ''}</td><td>${t.lockedOn ?? ''}</td>`;
+        tbody.appendChild(tr);
+      });
+    }
+    init();
+  </script>
+</body>
+</html>
